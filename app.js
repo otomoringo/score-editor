@@ -499,7 +499,7 @@
     const g = ghost;
     const keyAtEnd = () => info.grid.at(info.grid.find(startTick(cur.part, g.at))).key;
     const setPitch = (n) => { if (M.midi(n) >= MIDI_MIN && M.midi(n) <= MIDI_MAX) updateGhost({ ...n, rest: false }); };
-    if (code === 'Enter' || code === 'NumpadEnter') { commitGhost(); return true; }
+    if (!ctrl && (code === 'Enter' || code === 'NumpadEnter')) { commitGhost(); return true; }
     if (code === 'Escape' || code === 'Delete' || code === 'Backspace') { cancelGhost(); return true; }
     if (code === 'ArrowLeft') { moveTo(cur.part, g.at - 1); return true; } // 取り消して、手前の音符へ
     // → は確定して次へ進む。次が空いていれば、すぐ次の仮の音符が出る（同じ高さ・同じ長さから打ち込める）
@@ -1164,6 +1164,109 @@
     lyricInput.style.display = 'none';
   });
 
+  // ---------- 歌詞の流し込み（文章を貼り付けて、音符に順に割り当てる） ----------
+
+  const pourDlg = $('pour');
+  const pourText = $('pourText');
+  let pourSlots = []; // 入れる先。[{ part, notes: [歌詞を付けられる音符の番号] }]
+
+  // 範囲選択中は選んだ音符（複数の段なら各段に同じ歌詞）、それ以外はカーソルからパートの最後まで
+  function pourTargets() {
+    const ranges = sel
+      ? Object.entries(sel).map(([p, [a, b]]) => [Number(p), Math.min(a, b), Math.max(a, b)])
+      : [[cur.part, cur.idx, events().length - 1]];
+    return ranges.map(([part, from, to]) => {
+      const ev = score.parts[part].events;
+      const notes = [];
+      for (let i = from; i <= to && i < ev.length; i++) if (!ev[i].rest && !isTiedInto(ev, i)) notes.push(i);
+      return { part, notes };
+    }).filter((s) => s.notes.length);
+  }
+
+  function openPour() {
+    cancelGhost();
+    closeLyric();
+    stopPlay();
+    pourSlots = pourTargets();
+    if (!pourSlots.length) { say('ここから後ろに、歌詞を付けられる音符がありません'); return; }
+    say('');
+    const { part, notes } = pourSlots[0];
+    const names = pourSlots.map((s) => score.parts[s.part].name).join('・');
+    $('pourWhere').textContent = sel
+      ? `${names} の選択した音符に入れます${pourSlots.length > 1 ? '（各段に同じ歌詞）' : ''}`
+      : `${names} の ${measureLabel(part, notes[0])}から後ろに入れます`;
+    previewPour();
+    pourDlg.showModal();
+    pourText.focus();
+    pourText.select();
+  }
+
+  function measureLabel(part, idx) {
+    const gm = info.grid.at(info.grid.find(startTick(part, idx)));
+    return gm.pickup ? '弱起' : `${gm.number}小節`;
+  }
+
+  function previewPour() {
+    const words = M.splitLyrics(pourText.value);
+    const box = $('pourPreview');
+    box.replaceChildren();
+    for (const { part, notes } of pourSlots) {
+      const n = Math.min(words.length, notes.length);
+      const head = document.createElement('h4');
+      const diff = words.length - notes.length;
+      head.textContent = `${score.parts[part].name}: 歌詞 ${words.length} / 音符 ${notes.length}` +
+        (!words.length || !diff ? '' : diff > 0 ? `（歌詞が ${diff} 余ります）` : `（残り ${-diff} 音符はそのまま）`);
+      head.classList.toggle('over', diff > 0);
+      box.append(head);
+      let label = null;
+      let line = null;
+      for (let k = 0; k < n; k++) {
+        const l = measureLabel(part, notes[k]);
+        if (l !== label) {
+          label = l;
+          line = document.createElement('div');
+          const b = document.createElement('b');
+          b.textContent = l;
+          line.append(b);
+          box.append(line);
+        }
+        const w = document.createElement('span');
+        w.textContent = words[k] || '＿';
+        line.append(w);
+      }
+    }
+    $('pourKanji').hidden = !words.some((w) => /^\p{Script=Han}$/u.test(w));
+    $('pourOk').disabled = !words.length;
+  }
+
+  function applyPour() {
+    const words = M.splitLyrics(pourText.value);
+    if (!words.length) return;
+    const slots = pourSlots;
+    pourDlg.close();
+    const last = slots[0];
+    mutate(() => {
+      for (const { part, notes } of slots) {
+        notes.slice(0, words.length).forEach((idx, k) => { score.parts[part].events[idx].lyric = words[k]; });
+      }
+      // 続きをすぐ流し込めるように、最後に入れた音符の次へカーソルを進める
+      cur.part = last.part;
+      cur.idx = last.notes[Math.min(words.length, last.notes.length) - 1];
+      const next = nextSingable(cur.idx + 1, 1);
+      if (next >= 0) cur.idx = next;
+    });
+    const short = slots.filter((s) => words.length > s.notes.length)
+      .map((s) => `${score.parts[s.part].name}は最後の ${words.length - s.notes.length} 個`);
+    say(short.length ? `歌詞を入れました（音符が足りず、${short.join('、')}が入っていません）` : '歌詞を入れました（Ctrl+Z で戻せます）');
+  }
+
+  pourText.addEventListener('input', previewPour);
+  pourDlg.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // 楽譜のほうのキー操作に渡さない
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); applyPour(); }
+  });
+
   // ---------- マウス ----------
 
   function onClickNote(abcElem) {
@@ -1669,6 +1772,7 @@
     else if (ctrl && code === 'KeyX') { if (copySelection()) deleteSelection(); }
     else if (ctrl && code === 'KeyV') paste();
     else if (ctrl && (code === 'Delete' || code === 'Backspace')) deleteMeasuresAtCursor();
+    else if (ctrl && (code === 'Enter' || code === 'NumpadEnter')) openPour();
     else if (ctrl && code === 'ArrowLeft') moveMeasure(-1);
     else if (ctrl && code === 'ArrowRight') moveMeasure(1);
     else if (ctrl && code === 'ArrowUp') shiftPitch(0, 1);
@@ -1775,6 +1879,9 @@
       });
     }
     click('btnStop', stopPlay);
+    click('btnPour', openPour);
+    click('pourOk', applyPour);
+    click('pourCancel', () => pourDlg.close());
     click('btnPdf', printScore);
     click('btnMidi', exportMidi);
     click('btnWav', exportWav);

@@ -63,6 +63,18 @@
   .playing, .playing * { fill: var(--play) !important; }
   [data-tok] { cursor: pointer; }
   #lyric { position: absolute; display: none; font: inherit; font-size: 15px; width: 7em; padding: 2px 4px; border: 2px solid var(--accent); border-radius: 4px; z-index: 5; background: var(--field); color: var(--ink); }
+  #pour { width: min(760px, 92vw); border: 1px solid var(--field-line); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 14px 16px; }
+  #pour::backdrop { background: rgba(0, 0, 0, 0.45); }
+  #pour h3 { margin: 0 0 4px; font-size: 15px; }
+  #pour p { margin: 4px 0 8px; color: var(--sub); font-size: 13px; }
+  #pourText { width: 100%; height: 9em; font: inherit; font-size: 15px; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: 4px; background: var(--field); color: var(--ink); resize: vertical; }
+  #pourPreview { height: 13em; overflow: auto; margin: 8px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
+  #pourPreview h4 { margin: 0 0 4px; font-size: 13px; }
+  #pourPreview h4 ~ h4 { margin-top: 10px; }
+  #pourPreview h4.over, #pour #pourKanji { color: #e8590c; }
+  #pourPreview b { display: inline-block; min-width: 4.5em; color: var(--sub); font-weight: 400; }
+  #pourPreview span { display: inline-block; margin: 1px 2px; padding: 0 5px; border-radius: 3px; background: var(--kbd); }
+  #pour .actions { display: flex; justify-content: flex-end; gap: 8px; }
   #msg { color: #e8590c; }
   #wavHost, #playHost { position: absolute; left: -99999px; top: 0; width: 1000px; }
   @media print {
@@ -105,6 +117,9 @@
     <button id="btnPlay" class="primary" title="Space">▶ カーソルから</button>
     <button id="btnPlayTop" title="Shift+Space">⏮ 先頭から</button>
     <button id="btnStop">■ 停止</button>
+  </span>
+  <span class="group">
+    <button id="btnPour" title="Ctrl+Enter。歌詞の文章を貼り付けて、カーソルの音符から順に割り当てます（範囲選択中は、選んだ音符だけ）">歌詞を流し込む</button>
   </span>
   <span class="group" title="小節番号で範囲を指定して再生します。WAV・MIDI の書き出しも、この範囲だけになります（両方空なら曲全体）">範囲
     <input type="number" id="rangeFrom" class="mnum" min="0" placeholder="最初">〜<input type="number" id="rangeTo" class="mnum" min="0" placeholder="最後">小節
@@ -187,6 +202,7 @@
       <tr><td><kbd>Space</kbd> / <kbd>Tab</kbd></td><td>確定して次の音符へ</td></tr>
       <tr><td><kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>確定して前の音符へ</td></tr>
       <tr><td><kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>確定して歌詞入力を終える</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>歌詞の文章を貼り付けて、カーソルの音符から順に流し込む（範囲選択中は選んだ音符だけ。複数の段なら各段に同じ歌詞）</td></tr>
     </table>
     <h3>聴く</h3>
     <table>
@@ -211,6 +227,18 @@
     </table>
   </div>
 </div>
+<dialog id="pour">
+  <h3>歌詞を流し込む</h3>
+  <p id="pourWhere"></p>
+  <textarea id="pourText" placeholder="ここに歌詞を貼り付ける（ひらがな推奨）" autocomplete="off" spellcheck="false"></textarea>
+  <p>かなは1文字で1音符（「きゃ」などは1つ）。英語は空白とハイフンで区切る。<kbd>_</kbd> は1音符飛ばす（音を伸ばすところ）、<kbd>[きっ]</kbd> は1音符にまとめる。休符とタイの続きは自動で飛ばす</p>
+  <div id="pourPreview"></div>
+  <p id="pourKanji" hidden>漢字は読みの数が分からないので、1文字を1音符に入れます。ひらがなに直すか、「花_」のように _ で音符の数を合わせてください</p>
+  <div class="actions">
+    <button id="pourCancel">やめる (Esc)</button>
+    <button id="pourOk" class="primary">入れる (Ctrl+Enter)</button>
+  </div>
+</dialog>
 <div id="wavHost"></div>
 <div id="playHost"></div>
 <script src="vendor/abcjs-basic-min.js"></script>

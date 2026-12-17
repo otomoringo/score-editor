@@ -465,6 +465,30 @@
     return { abc: out, toks, total: L.total, M: L.M, grid: L.grid, totalTicks: L.totalTicks };
   }
 
+  // ---------- 歌詞の流し込み ----------
+
+  // 歌詞の文章を、音符1つぶんずつに区切って配列で返す。'' は「1音符飛ばす」（前の字を伸ばすところ）。
+  // ・かなは1文字ずつ。小さい字（ゃゅょぁぃぅぇぉゎ）は前のかなにまとめる。っ・ん・ー は1つと数える
+  // ・漢字は読みの数が分からないので、1文字ずつ
+  // ・英語などは空白とハイフンで区切る（un-der → un- / der）。単語に付いた , . ! ? は残す
+  // ・_ は1音符飛ばし、[きっ] は中身を1つにまとめる。日本語の句読点・かっこ・改行は無視する
+  const SMALL_KANA = /[ぁぃぅぇぉゃゅょゎゕゖァィゥェォャュョヮヵヶ]/;
+  const LYRIC_PIECE = /\[([^\[\]]*)\]|(_)|([\p{Script=Latin}\p{M}\p{N}]+(?:['’][\p{Script=Latin}\p{M}\p{N}]+)*['’]?[.,!?;:]*-?)|([\p{Script=Hiragana}\p{Script=Katakana}ー])|([\p{Script=Han}])/gu;
+  function splitLyrics(text) {
+    const out = [];
+    let afterKana = -1; // 直前のかなが終わった位置。すぐ後ろに続く小さい字だけをまとめる
+    for (const m of String(text || '').normalize('NFKC').matchAll(LYRIC_PIECE)) {
+      const [all, group, skip, latin, kana, han] = m;
+      const joins = kana && SMALL_KANA.test(kana) && afterKana === m.index;
+      if (joins) out[out.length - 1] += kana;
+      else if (group !== undefined) { if (group.trim()) out.push(group.trim().replace(/\s+/g, ' ')); }
+      else if (skip) out.push('');
+      else out.push(latin || kana || han);
+      afterKana = kana ? m.index + all.length : -1;
+    }
+    return out;
+  }
+
   // ---------- 保存用JSON（パート→小節→音符。MusicXML とほぼ同じ構造） ----------
 
   function toJson(score) {
@@ -698,7 +722,7 @@
   const api = {
     DIV, MAJOR, MINOR, STEP_SEMI, ENSEMBLES,
     newScore, setEnsemble, keyName, keyAlter, midi, samePitch, measureTicks, beatTicks, partTicks,
-    pickupTicks, setPickup, grid, setChange, deleteMeasures, dedupeUnison, secondsAt, layout, toAbc, toJson, fromJson, toMusicXml,
+    pickupTicks, setPickup, grid, setChange, deleteMeasures, dedupeUnison, secondsAt, layout, splitLyrics, toAbc, toJson, fromJson, toMusicXml,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ScoreModel = api;
