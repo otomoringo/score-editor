@@ -29,6 +29,7 @@
   button.primary { background: #2b8a3e; border-color: #2b8a3e; color: #fff; }
   #status { background: #1d2330; color: #e9ecef; padding: 4px 10px; display: flex; gap: 18px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   #status b { color: #ffd43b; font-weight: 600; }
+  #status .mode-lyric { background: #c2255c; color: #fff; font-weight: 600; padding: 0 8px; border-radius: 3px; }
   #main { flex: 1; display: flex; min-height: 0; }
   #scroll { flex: 1; overflow: auto; padding: var(--center-pad, 12px) 12px; position: relative; }
   #paper { background: var(--paper); color: var(--ink); border: 1px solid var(--line); max-width: 1100px; margin: 0 auto; padding: 8px 12px; }
@@ -62,10 +63,11 @@
   .ghost { opacity: 0.6; } /* 子要素に付けると親子で掛け算になって薄くなりすぎるので、外側だけに付ける */
   .playing, .playing * { fill: var(--play) !important; }
   [data-tok] { cursor: pointer; }
-  #lyric { position: absolute; display: none; font: inherit; font-size: 15px; width: 7em; padding: 2px 4px; border: 2px solid var(--accent); border-radius: 4px; z-index: 5; background: var(--field); color: var(--ink); }
+  #lyric { position: absolute; display: none; font: inherit; font-size: 15px; field-sizing: content; min-width: 7em; max-width: 24em; padding: 2px 4px; border: 2px solid var(--accent); border-radius: 4px; z-index: 5; background: var(--field); color: var(--ink); }
   #pour { width: min(760px, 92vw); border: 1px solid var(--field-line); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 14px 16px; }
   #pour::backdrop { background: rgba(0, 0, 0, 0.45); }
-  #pour h3 { margin: 0 0 4px; font-size: 15px; }
+  #pour h3 { margin: -14px -16px 4px; padding: 12px 16px 6px; font-size: 15px; cursor: move; user-select: none; touch-action: none; }
+  #pour h3 small { font-weight: 400; font-size: 12px; color: var(--sub); margin-left: 8px; }
   #pour p { margin: 4px 0 8px; color: var(--sub); font-size: 13px; }
   #pourText { width: 100%; height: 9em; font: inherit; font-size: 15px; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: 4px; background: var(--field); color: var(--ink); resize: vertical; }
   #pourPreview { height: 13em; overflow: auto; margin: 8px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
@@ -78,10 +80,15 @@
   #msg { color: #e8590c; }
   #wavHost, #playHost { position: absolute; left: -99999px; top: 0; width: 1000px; }
   @media print {
-    .bar, #status, #help, #lyric { display: none !important; }
+    /* #playHost・#wavHost は再生・WAV 用に画面の外で描いた楽譜。印刷では高さぶん白紙のページが増えるので消す */
+    .bar, #status, #help, #lyric, #playHost, #wavHost, #pour { display: none !important; }
     body, #main, #scroll { display: block; height: auto; overflow: visible; background: #fff; padding: 0; }
-    #paper { border: none; max-width: none; padding: 0; background: #fff; color: #000; }
-    #paper svg { break-inside: avoid; }
+    /* abcjs が #paper に inline-block・overflow:hidden を付ける。そのままだと中身を1つの塊として扱い、
+       段組をページの境目で切ってしまう（下の break-inside が効かない）ので、印刷では普通の block に戻す */
+    #paper { display: block !important; overflow: visible !important; border: none; max-width: none; padding: 0; background: #fff; color: #000; }
+    /* 段組（abcjs が1段ごとに svg を div で包む）をページの境目で切らない。
+       svg だけに付けても、包んでいる div のほうが切られてしまうので、div にも付ける */
+    #paper > div, #paper svg { break-inside: avoid; page-break-inside: avoid; }
     .cur, .cur *, .cur-end, .cur-end *, .playing, .playing *, .sel, .sel *, .deg1, .deg1 *, .deg4, .deg4 *, .deg5, .deg5 * { fill: #000 !important; }
     .hl, #vbar { display: none !important; }
     #paper.harm-on svg { margin-bottom: 0; }
@@ -119,6 +126,7 @@
     <button id="btnStop">■ 停止</button>
   </span>
   <span class="group">
+    <button id="btnLyric" title="Enter。歌詞入力モードに切り替えます。キーはすべて歌詞の文字になり、← → で前後の音符、↑ ↓ で上下のパートへ移ります。Enter・Esc で音符の入力に戻ります">歌詞入力</button>
     <button id="btnPour" title="Ctrl+Enter。歌詞の文章を貼り付けて、カーソルの音符から順に割り当てます（範囲選択中は、選んだ音符だけ）">歌詞を流し込む</button>
   </span>
   <span class="group" title="小節番号で範囲を指定して再生します。WAV・MIDI の書き出しも、この範囲だけになります（両方空なら曲全体）">範囲
@@ -138,7 +146,7 @@
     <label title="各小節の頭に小節番号を表示します（PDF・印刷にも出ます）"><input type="checkbox" id="barnum">小節番号</label>
   </span>
   <span class="group">出力
-    <button id="btnPdf">PDF・印刷</button>
+    <button id="btnPdf" title="範囲の欄に小節が入っていれば、その小節だけを印刷します。PDFに保存するときのファイル名は「曲名」（範囲があれば「曲名_9-20小節」）になります">PDF・印刷</button>
     <button id="btnMidi">MIDI</button>
     <button id="btnWav">WAV</button>
     <button id="btnXml">MusicXML</button>
@@ -198,10 +206,11 @@
     </table>
     <h3>歌詞</h3>
     <table>
-      <tr><td><kbd>Enter</kbd></td><td>カーソルの音符の歌詞を入力</td></tr>
-      <tr><td><kbd>Space</kbd> / <kbd>Tab</kbd></td><td>確定して次の音符へ</td></tr>
-      <tr><td><kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>確定して前の音符へ</td></tr>
-      <tr><td><kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>確定して歌詞入力を終える</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>歌詞入力モードにする（「歌詞入力」ボタンでも）。モード中はキーがすべて歌詞の文字になり、1つの音符に何文字でも入れられる</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>確定して前・次の音符へ（<kbd>Tab</kbd> でも次、<kbd>Shift</kbd>+<kbd>Tab</kbd> でも前）。<kbd>Space</kbd> は空白の文字として入る</td></tr>
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>確定して上・下のパートの同じ拍の音符へ</td></tr>
+      <tr><td>クリック</td><td>確定して、その音符の歌詞へ</td></tr>
+      <tr><td><kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>確定して音符の入力に戻る</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>歌詞の文章を貼り付けて、カーソルの音符から順に流し込む（範囲選択中は選んだ音符だけ。複数の段なら各段に同じ歌詞）</td></tr>
     </table>
     <h3>聴く</h3>
@@ -228,7 +237,7 @@
   </div>
 </div>
 <dialog id="pour">
-  <h3>歌詞を流し込む</h3>
+  <h3 title="ここをつかんでドラッグすると動かせます。ダブルクリックで真ん中に戻ります">歌詞を流し込む<small>（ここをつかんで動かせます）</small></h3>
   <p id="pourWhere"></p>
   <textarea id="pourText" placeholder="ここに歌詞を貼り付ける（ひらがな推奨）" autocomplete="off" spellcheck="false"></textarea>
   <p>かなは1文字で1音符（「きゃ」などは1つ）。英語は空白とハイフンで区切る。<kbd>_</kbd> は1音符飛ばす（音を伸ばすところ）、<kbd>[きっ]</kbd> は1音符にまとめる。休符とタイの続きは自動で飛ばす</p>

@@ -18,6 +18,9 @@
   // 実音で持っているテノールは ABC 上では1オクターブ上に書く。
   const CLEF_ABC_SHIFT = { 'treble-8': 1 };
   const MEASURES_PER_LINE = 4;
+  const LYRIC_FONT = '"Yu Mincho"';
+  const LYRIC_SIZE = 11;
+  const BAR_NUMBER_SIZE = 9;
 
   // 編成。baseOct は、鍵盤入力で Shift なしの「ド」が入るオクターブ。
   const ENSEMBLES = {
@@ -376,7 +379,8 @@
   // 画面側がクリックや色付けに使う。
   // lineStarts を渡すと、その小節番号（0始まり、弱起の小節も1つと数える）で段を切る。
   // 原本と同じ段組で表示して見比べるとき用（tools/compare/compare.html）。
-  function toAbc(score, { forEdit = false, lineStarts = null, barNumbers = false } = {}) {
+  // firstNumber を渡すと、最初の小節をその小節番号として数える（範囲だけを印刷するとき、元の曲の番号で出す）。
+  function toAbc(score, { forEdit = false, lineStarts = null, barNumbers = false, firstNumber = null } = {}) {
     const L = layout(score, { forEdit });
     const toks = [];
     let out = 'X:1\n';
@@ -384,8 +388,13 @@
     if (oneLine(score.composer)) out += `C:${oneLine(score.composer)}\n`;
     out += `M:${score.time.beats}/${score.time.beatType}\nL:1/32\nQ:${abcTempo(score.tempo, score.time)}\n`;
     out += '%%stretchlast 1\n';
+    // 歌詞は明朝（日本語は游明朝、英語は Times）で、細めの字・小さめの大きさにする。
+    // abcjs の既定は Times の太字13で、日本語の字はゴシックに置き換わって幅も取りすぎる
+    out += `%%vocalfont ${LYRIC_FONT} ${LYRIC_SIZE}\n`;
     // 小節番号を各小節の頭に出す（abcjs が数える）
     if (barNumbers) out += '%%barnumbers 1\n';
+    // 小節番号の字は歌詞（LYRIC_SIZE）より小さくする（abcjs の既定は Times 斜体14で、歌詞より大きい）
+    out += `%%measurefont "Times New Roman" italic ${BAR_NUMBER_SIZE}\n`;
     out += `%%score [${score.parts.map((p) => p.id).join(' ')}]\n`;
     for (const p of score.parts) out += `V:${p.id} clef=${p.clef} name="${p.id}"\n`;
     out += `K:${keyName(score.key)}\n`;
@@ -426,8 +435,12 @@
               // abcjs は全音符ぶんの休符（z32 や Z）を「1小節休み」とみなし、長さを曲頭の拍子で数える。
               // 曲頭が4分の4拍子でない曲（3拍子で始まり途中から4拍子など）では、表示の小節線も再生のタイミングもずれる。
               // そういう曲では2分休符2つに分けて書く（5曲で表示と再生の両方を確認済み）
-              out += it.dur === 32 && measureTicks(score) !== 32 ? 'z16z16' : 'z' + it.dur;
+              const split = it.dur === 32 && measureTicks(score) !== 32;
+              out += split ? 'z16z16' : 'z' + it.dur;
               tieIn[pi] = false;
+              // abcjs は、歌詞の行の * （歌詞なし）を休符にも1つ割り当てる（歌詞の文字は休符を飛ばす）。
+              // 休符のぶんの * を書かないと、休符の後ろで歌詞が1音ずつ前へずれる。休符1つにつき * を1つ書いておく
+              lyrics.push(...(split ? ['*', '*'] : ['*']));
             } else {
               const e = it.e;
               const k = e.step + e.oct;
@@ -455,11 +468,18 @@
             toks.push({ start, end: out.length, part: pi, idx: it.idx, tick: it.tick, pad: !!it.pad, rest: it.rest });
           }
           out += m === L.total - 1 && !forEdit ? '|]' : '|';
-          // abcjs は弱起の小節も1小節目と数えるので、弱起の次の小節を1小節目に数え直させる
-          if (barNumbers && m === 0 && gm.pickup && pi === 0) out += '[I:setbarnb 1]';
+          // abcjs は弱起の小節も1小節目と数えるので、弱起の次の小節を1小節目に数え直させる。
+          // 範囲だけを取り出した楽譜は、2小節目から元の曲の番号に数え直させる
+          // （abcjs は曲の頭に書いた setbarnb で止まるので、1小節目の後ろに書く。1小節目の番号はもともと出ない）
+          if (barNumbers && m === 0 && pi === 0) {
+            if (firstNumber !== null) out += `[I:setbarnb ${firstNumber + 1}]`;
+            else if (gm.pickup) out += '[I:setbarnb 1]';
+          }
         }
         out += '\n';
-        if (hasLyric) out += 'w: ' + lyrics.join(' ') + '\n';
+        // abcjs は、歌詞の行が「un\-」のようなハイフン付きで終わると、その歌詞を捨ててしまう。
+        // 行の終わりに小節線 | を書いておくと、最後の歌詞も付く（小節線は歌詞の割り当てには影響しない）
+        if (hasLyric) out += 'w: ' + lyrics.join(' ') + ' |\n';
       });
     }
     return { abc: out, toks, total: L.total, M: L.M, grid: L.grid, totalTicks: L.totalTicks };

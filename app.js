@@ -15,6 +15,10 @@
   const SHARP = [['C', 0], ['C', 1], ['D', 0], ['D', 1], ['E', 0], ['F', 0], ['F', 1], ['G', 0], ['G', 1], ['A', 0], ['A', 1], ['B', 0]];
   const FLAT = [['C', 0], ['D', -1], ['D', 0], ['E', -1], ['E', 0], ['F', 0], ['G', -1], ['G', 0], ['A', -1], ['A', 0], ['B', -1], ['B', 0]];
   const FILE_NOTE = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  // 段の幅（abcjs の staffwidth）。収まらない段があれば、render でいちばん長い段に合わせて広げる
+  const STAFF_WIDTH = 1000;
+  // 収まっている段も、段の幅（abcjs の staffGroup.w）は STAFF_WIDTH を少し超える（1015 ほど）
+  const STAFF_SLACK = 40;
   const MIDI_MIN = 24; // C1
   const MIDI_MAX = 96; // C7（手元に置いた音源ファイルの範囲）
   // 白鍵 A S D F J K L = ドレミファソラシ、黒鍵 W E U I O = ド♯ レ♯ ファ♯ ソ♯ ラ♯
@@ -168,17 +172,25 @@
 
   function render() {
     updateCenterPad();
-    const r = M.toAbc(viewScore(), { forEdit: !printing, barNumbers: $('barnum').checked });
+    const r = printTarget
+      ? M.toAbc(printTarget.sc, { barNumbers: $('barnum').checked, firstNumber: printTarget.first })
+      : M.toAbc(viewScore(), { forEdit: !printing, barNumbers: $('barnum').checked });
     toks = r.toks;
     info = r;
-    visualObj = ABCJS.renderAbc('paper', r.abc, {
+    const draw = (staffwidth) => ABCJS.renderAbc('paper', r.abc, {
       add_classes: true,
-      staffwidth: 1000,
+      staffwidth,
       responsive: 'resize',
       oneSvgPerLine: true,
       selectionColor: '#000000',
       clickListener: onClickNote,
     })[0];
+    visualObj = draw(STAFF_WIDTH);
+    // 歌詞や音符が多くて決めた幅に収まらない段があると、その段だけ右へはみ出し、ほかの段は短いまま残る。
+    // いちばん長い段の幅で描き直して、全部の段を同じ幅にそろえる（画面には横幅いっぱいに縮めて出る）。
+    // 毎回 STAFF_WIDTH から測り直すので、歌詞を消して収まるようになれば元の大きさに戻る
+    const widest = Math.max(0, ...(visualObj.lines || []).map((l) => (l.staffGroup ? l.staffGroup.w : 0)));
+    if (widest > STAFF_WIDTH + STAFF_SLACK) visualObj = draw(Math.ceil(widest));
     mapElements();
     highlight();
     decorate();
@@ -325,6 +337,7 @@
     const where = gm.pickup ? '<b>弱起</b>' : `<b>${gm.number}</b>小節`;
     const e = part.events[cur.idx];
     $('status').innerHTML =
+      (lyricOpen ? '<span class="mode-lyric">歌詞入力中（← → で前後の音符、↑ ↓ で上下のパート、Enter・Esc で音符の入力に戻る）</span>' : '') +
       `<span>パート: <b>${part.name}</b></span>` +
       `<span>位置: ${where} <b>${Number(beat.toFixed(2))}</b>拍</span>` +
       (ghost
@@ -1103,18 +1116,29 @@
 
   const isTiedInto = (ev, i) => i > 0 && !ev[i - 1].rest && ev[i - 1].tie && !ev[i].rest && M.samePitch(ev[i - 1], ev[i]);
 
-  function nextSingable(from, dir) {
-    const ev = events();
+  function nextSingable(from, dir, partIdx = cur.part) {
+    const ev = score.parts[partIdx].events;
     for (let i = from; i >= 0 && i < ev.length; i += dir) {
       if (!ev[i].rest && !isTiedInto(ev, i)) return i;
     }
     return -1;
   }
 
-  function openLyric(idx) {
-    const target = nextSingable(Math.min(idx, events().length - 1), 1);
-    if (target < 0) { closeLyric(); return; }
-    moveTo(cur.part, target);
+  // 歌詞入力モード。入力欄を出したままにして、キーはすべて歌詞の文字として入れる。
+  // ← → で前後の音符、↑ ↓ で上下のパートへ移り、Esc・Enter でモードを終える。
+  // part の idx から dir（1 なら後ろ、-1 なら手前）へ、歌詞を付けられる音符を探して入力欄を出す。
+  // 見つからなければ、今の場所のまま何もしない
+  function openLyric(idx, dir = 1, part = cur.part) {
+    const len = score.parts[part].events.length;
+    const target = nextSingable(Math.max(0, Math.min(idx, len - 1)), dir, part);
+    if (target < 0) {
+      if (!lyricOpen) say('ここから後ろに、歌詞を付けられる音符がありません');
+      else if (part !== cur.part) say(`${score.parts[part].name}には、歌詞を付けられる音符がありません`);
+      else say(dir > 0 ? 'これより後ろに、歌詞を付けられる音符がありません' : 'これより前に、歌詞を付けられる音符がありません');
+      return;
+    }
+    say('');
+    moveTo(part, target);
     const tok = toks.find((x) => x.part === cur.part && !x.pad && x.idx === target);
     const el = tok && tok.els[0];
     if (!el) return;
@@ -1124,10 +1148,31 @@
     lyricInput.style.top = `${r.bottom - s.top + scroller.scrollTop + 10}px`;
     lyricInput.style.display = 'block';
     lyricInput.value = events()[target].lyric || '';
+    const wasOpen = lyricOpen;
     lyricOpen = true;
     lyricInput.focus();
     lyricInput.select();
+    if (!wasOpen) { updateStatus(); syncLyricButton(); }
   }
+
+  // 歌詞入力モードのまま、別の音符へ移る（今の歌詞を確定してから）
+  function lyricGo(part, idx, dir) {
+    commitLyric();
+    openLyric(idx, dir, part);
+  }
+
+  // 上下のパートへ移るときの行き先。同じ拍の音符（タイの続きなら、つないでいる元の音符）。
+  // そこが休符なら後ろの音符、後ろになければ手前の音符
+  function lyricGoPart(delta) {
+    const part = cur.part + delta;
+    if (part < 0 || part >= score.parts.length) return;
+    const ev = score.parts[part].events;
+    let i = Math.min(idxAtTick(part, startTick(cur.part, cur.idx)), ev.length - 1);
+    while (i > 0 && isTiedInto(ev, i)) i--;
+    lyricGo(part, i, nextSingable(Math.max(0, i), 1, part) >= 0 ? 1 : -1);
+  }
+
+  const syncLyricButton = () => $('btnLyric').classList.toggle('on', lyricOpen);
 
   function commitLyric() {
     const e = events()[cur.idx];
@@ -1135,34 +1180,58 @@
     if (e && !e.rest && (e.lyric || '') !== v) mutate(() => { events()[cur.idx].lyric = v; });
   }
 
+  // 歌詞入力モードを終える。入力欄の文字は確定する
   function closeLyric() {
-    if (!lyricOpen) return;
-    lyricOpen = false;
-    lyricInput.style.display = 'none';
-    lyricInput.blur();
-  }
-
-  lyricInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return; // 日本語変換中のキーは変換に使わせる
-    if (e.key === ' ' || e.key === 'Tab') {
-      e.preventDefault();
-      commitLyric();
-      const dir = e.shiftKey ? -1 : 1;
-      const next = nextSingable(cur.idx + dir, dir);
-      if (next < 0) closeLyric();
-      else openLyric(next);
-    } else if (e.key === 'Enter' || e.key === 'Escape') {
-      e.preventDefault();
-      commitLyric();
-      closeLyric();
-    }
-  });
-  lyricInput.addEventListener('blur', () => {
     if (!lyricOpen) return;
     commitLyric();
     lyricOpen = false;
     lyricInput.style.display = 'none';
+    lyricInput.blur();
+    updateStatus();
+    syncLyricButton();
+  }
+
+  function toggleLyricMode() {
+    if (lyricOpen) { closeLyric(); return; }
+    stopPlay();
+    cancelGhost();
+    openLyric(cur.idx);
+  }
+
+  lyricInput.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // 楽譜のほうのキー操作（再生の Esc など）に渡さない
+    if (e.isComposing || e.keyCode === 229) return; // 日本語変換中のキーは変換に使わせる
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      // 元に戻す・保存は、確定してから楽譜側と同じ動きにする
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.code === 'KeyS') { e.preventDefault(); commitLyric(); saveJson(); }
+      else if (e.code === 'KeyZ' || e.code === 'KeyY') {
+        // 入力中の文字があれば確定してから戻す（確定した分も1回で戻る）
+        e.preventDefault();
+        closeLyric();
+        const redo = e.code === 'KeyY' || e.shiftKey;
+        restore(redo ? redoStack : undoStack, redo ? undoStack : redoStack);
+      }
+      return;
+    }
+    if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
+      e.preventDefault();
+      lyricGo(cur.part, cur.idx + 1, 1);
+    } else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
+      e.preventDefault();
+      lyricGo(cur.part, cur.idx - 1, -1);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      lyricGoPart(e.key === 'ArrowUp' ? -1 : 1);
+    } else if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      closeLyric();
+    }
   });
+  // 楽譜の上を押しても入力欄からフォーカスを外さない（クリックした音符の歌詞入力に移る）
+  paper.addEventListener('mousedown', (e) => { if (lyricOpen && e.button === 0) e.preventDefault(); });
+  // 楽譜の外（ツールバーなど）を押してフォーカスが外れたら、確定してモードを終える
+  lyricInput.addEventListener('blur', () => { closeLyric(); });
 
   // ---------- 歌詞の流し込み（文章を貼り付けて、音符に順に割り当てる） ----------
 
@@ -1197,6 +1266,7 @@
       : `${names} の ${measureLabel(part, notes[0])}から後ろに入れます`;
     previewPour();
     pourDlg.showModal();
+    if (pourPos) placePour(pourPos.x, pourPos.y); // 前に動かした位置に出す（画面に収まるように）
     pourText.focus();
     pourText.select();
   }
@@ -1260,6 +1330,39 @@
     say(short.length ? `歌詞を入れました（音符が足りず、${short.join('、')}が入っていません）` : '歌詞を入れました（Ctrl+Z で戻せます）');
   }
 
+  // 見出しをつかんでドラッグすると、ダイアログを動かせる（後ろの楽譜を見ながら入れられるように）。
+  // 動かした位置はページを開いているあいだ覚えておく。見出しのダブルクリックで真ん中に戻す
+  let pourPos = null; // { x, y }: ダイアログの左上（画面の左上から）。null なら真ん中
+  function placePour(x, y) {
+    const r = pourDlg.getBoundingClientRect();
+    const grip = 40; // 見出しが画面の外に出て、つかめなくならないようにする
+    x = Math.max(grip - r.width, Math.min(window.innerWidth - grip, x));
+    y = Math.max(0, Math.min(window.innerHeight - grip, y));
+    pourPos = { x, y };
+    Object.assign(pourDlg.style, { margin: '0', left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto' });
+  }
+  function centerPour() {
+    pourPos = null;
+    for (const p of ['margin', 'left', 'top', 'right', 'bottom']) pourDlg.style[p] = '';
+  }
+  const pourHead = pourDlg.querySelector('h3');
+  let pourDrag = null;
+  pourHead.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); // 文字の選択を始めない
+    const r = pourDlg.getBoundingClientRect();
+    pourDrag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    pourHead.setPointerCapture(e.pointerId);
+  });
+  pourHead.addEventListener('pointermove', (e) => {
+    if (pourDrag) placePour(e.clientX - pourDrag.dx, e.clientY - pourDrag.dy);
+  });
+  const endPourDrag = () => { pourDrag = null; };
+  pourHead.addEventListener('pointerup', endPourDrag);
+  pourHead.addEventListener('pointercancel', endPourDrag);
+  pourHead.addEventListener('dblclick', centerPour);
+  window.addEventListener('resize', () => { if (pourPos && pourDlg.open) placePour(pourPos.x, pourPos.y); });
+
   pourText.addEventListener('input', previewPour);
   pourDlg.addEventListener('keydown', (e) => {
     e.stopPropagation(); // 楽譜のほうのキー操作に渡さない
@@ -1272,7 +1375,12 @@
   function onClickNote(abcElem) {
     const tok = findTok(abcElem.startChar, abcElem.endChar);
     if (!tok || justDragged) return;
-    closeLyric();
+    // 歌詞入力モード中は、クリックした音符の歌詞入力に移る（音は鳴らさない）
+    if (lyricOpen) {
+      if (tok.pad) return;
+      lyricGo(tok.part, tok.idx, 1);
+      return;
+    }
     // まだ何も書いていない先の小節をクリックしたら、そこまで休符で埋めて、その小節から書けるようにする
     if (tok.pad && tok.tick > M.partTicks(score.parts[tok.part])) {
       mutate(() => {
@@ -1653,7 +1761,8 @@
     const r = readRange();
     if (r === false) return null;
     if (!r) return { sc: score, name: baseName() };
-    return { sc: rangeScore(r), name: `${baseName()}_${r.from}-${r.to}小節` };
+    // first: 取り出した楽譜の最初の小節の、元の曲での小節番号（印刷の小節番号を元の曲に合わせる）
+    return { sc: rangeScore(r), name: `${baseName()}_${r.from}-${r.to}小節`, first: r.from };
   }
 
   // abcjs の MIDI は、パートごとにチャンネル（0〜3）を分けるのに、音色の指定（プログラムチェンジ）を
@@ -1723,16 +1832,28 @@
     }
   }
 
+  // PDF・印刷。ブラウザの「PDFに保存」はページのタイトルをファイル名にするので、
+  // 印刷のあいだだけタイトルを MIDI・WAV と同じ名前（曲名、範囲があれば「曲名_3-8小節」）にする。
+  // 範囲が指定されていれば、その小節だけを印刷する
+  let printTarget = null; // 印刷する楽譜と名前（exportTarget の戻り値）。印刷中だけ入る
+  let pageTitle = document.title;
   function printScore() {
+    const t = exportTarget();
+    if (!t) return;
     stopPlay();
     closeLyric();
+    printTarget = t;
     printing = true;
+    pageTitle = document.title;
+    document.title = t.name;
     render();
     window.print();
   }
   window.addEventListener('afterprint', () => {
     if (!printing) return;
     printing = false;
+    printTarget = null;
+    document.title = pageTitle;
     render();
   });
 
@@ -1796,7 +1917,7 @@
     else if (e.shiftKey && code === 'ArrowRight') extendSelection(1);
     else if (code === 'KeyT') toggleTie();
     else if (code === 'KeyH') playNotes(chordAt(startTick(cur.part, cur.idx)), 1.2);
-    else if (code === 'Enter' || code === 'NumpadEnter') openLyric(cur.idx);
+    else if (code === 'Enter' || code === 'NumpadEnter') toggleLyricMode();
     else if (code === 'ArrowLeft') moveTo(cur.part, cur.idx - 1);
     else if (code === 'ArrowRight') {
       // 次が末尾や空いている休符なら、仮の音符を出す。音符が書いてあれば、そこへ進む
@@ -1880,6 +2001,9 @@
     }
     click('btnStop', stopPlay);
     click('btnPour', openPour);
+    // ボタンを押すとフォーカスが入力欄から外れてモードが終わるので、押した時点の状態で切り替える
+    $('btnLyric').addEventListener('mousedown', (e) => e.preventDefault());
+    click('btnLyric', toggleLyricMode);
     click('pourOk', applyPour);
     click('pourCancel', () => pourDlg.close());
     click('btnPdf', printScore);
